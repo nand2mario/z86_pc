@@ -8,7 +8,7 @@ Supports **MS-DOS 6.22 / FreeDOS**, **Windows 3.11 + `EMM386`**, **Windows 95 OS
 
 ## Live FPGA Hardware Showcase
 
-| SpeedSys 4.78 (`150 MHz` ZCU104) | Quake (`150 MHz` ZCU104, `35.2 FPS`) |
+| SpeedSys 4.78 (`150 MHz` ZCU104) | Quake (`150 MHz` ZCU104, `37.8 FPS` in `v0.2`) |
 | :---: | :---: |
 | ![SpeedSys 150 MHz](docs/images/speedsys_150mhz.png) | ![Quake 150 MHz](docs/images/quake_150mhz.png) |
 
@@ -48,17 +48,17 @@ make -C linux check
 
 Both boards share the unified platform RTL (`boards/kv260/rtl/`) and build scripts, differing only in CPU profile and board constraints:
 
-| Board | FPGA | CPU Profile | Routed Area & Worst-Case Fmax (`v0.1`) | Build Command | Documentation |
+| Board | FPGA | CPU Profile | Routed Area & Worst-Case Fmax (`v0.2`) | Build Command | Documentation |
 | --- | --- | --- | --- | --- | --- |
-| **ZCU104** | `XCZU7EV` | `Z86_PROFILE_FULL` (3-wide OOO, `16K/16K/512K`) | `183.6k` LUTs (`79.7%`), **`108.1 MHz`** | `make -C boards/zcu104 bitstream package` | [`boards/zcu104/README.md`](boards/zcu104/README.md) |
-| **Kria KV260** | `XCK26` | `Z86_PROFILE_LITE` (1-dec/2-issue OOO, `8K/8K/256K`) | `94.5k` LUTs (`80.7%`), **`111.8 MHz`** | `make -C boards/kv260 bitstream package` | [`boards/kv260/README.md`](boards/kv260/README.md) |
+| **ZCU104** | `XCZU7EV` | `Z86_PROFILE_FULL` (3-wide OOO, `16K/16K/512K`) | `185.0k` LUTs (`80.3%`), **`104.7 MHz`** | `make -C boards/zcu104 bitstream package` | [`boards/zcu104/README.md`](boards/zcu104/README.md) |
+| **Kria KV260** | `XCK26` | `Z86_PROFILE_LITE` (1-dec/2-issue OOO, `8K/8K/256K`) | `95.6k` LUTs (`81.6%`), **`114.7 MHz`** | `make -C boards/kv260 bitstream package` | [`boards/kv260/README.md`](boards/kv260/README.md) |
 
 ### Universal Host Linux SD Card & `z86-run` (`linux/`)
 
-Prebuilt universal microSD images (`z86-pc-v0.1-sdcard.img.xz`, `42 MiB` compressed / `321 MiB` raw, containing the routed `v0.1` bitstreams for both ZCU104 and Kria KV260, SHA-256 `ef2ca0f37d544733f0b28ac7a3ace38a6193f8bcacdd0ba625d77a27a37bfe31`) are published on the [GitHub Releases](https://github.com/nand2mario/z86_pc/releases) page:
+Prebuilt universal microSD images (`z86-pc-v0.2-sdcard.img.xz`, `42 MiB` compressed / `321 MiB` raw, containing the routed `v0.2` bitstreams for both ZCU104 and Kria KV260, SHA-256 `f42a5b58633e21db00e0cbb3712d376bdfceb6162a584d58b5fc99f1a6321780`) are published on the [GitHub Releases](https://github.com/nand2mario/z86_pc/releases) page:
 
 ```sh
-xzcat z86-pc-v0.1-sdcard.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+xzcat z86-pc-v0.2-sdcard.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
 To build from source, a single Buildroot `2026.02.3` external tree (`BR2_EXTERNAL_Z86_PATH`, see [`linux/README.md`](linux/README.md)) builds one universal `~321 MiB` `sdcard.img` that boots **both ZCU104 and Kria KV260** from the same card (`S02z86-board` auto-selects board DTB/bitstream/hostname; `S05resize-root` expands rootfs online on first boot).
@@ -76,6 +76,7 @@ z86-run --status
 ```
 
 - **Dynamic PL0 Clock & PIT/RTC/Audio Scaling:** `z86_control` exposes `REG_CLOCK_HZ` (`0xC8`), programmed automatically by `z86-run` from `/sys/kernel/debug/clk/pl0_ref/clk_rate` before releasing CPU reset so the `1.193182 MHz` PIT, RTC, and SB16/OPL3 audio stay exact across all 10 packaged `pl0-*.dtbo` frequencies (`75`, `79`, `83`, `100`, `115`, `120`, `125`, `133`, `136`, `150 MHz`).
+- **Threaded IDE Service:** `z86-run` services IDE disk I/O on a dedicated `pthread` with deferred idle/flush `fdatasync()`, keeping PS/2 mouse and keyboard delivery smooth during heavy Windows/Linux disk activity.
 - Press **`Ctrl+Alt+Esc`** at any time to cleanly stop the guest and return to the Linux console.
 
 ### `BUFGCE` Hardware Debugger (`z86-dbg`)
