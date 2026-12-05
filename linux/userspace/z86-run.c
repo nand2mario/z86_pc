@@ -11,7 +11,9 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -266,6 +268,65 @@ static void ps2_clear_host(void *context, unsigned mask)
 	reg_write(mgmt->regs, REG_PS2_COMMAND, mask);
 }
 
+#define IDE_IDLE_FLUSH_MS 1000U
+
+struct ide_worker_ctx {
+	struct z86_ide *ide;
+	struct z86_mgmt_bus mgmt_bus;
+	volatile uint32_t *regs;
+	atomic_bool stop;
+	atomic_int err_no;
+};
+
+/* Service IDE management bus and backing file I/O on a dedicated thread so
+ * slow SD card reads or fdatasync() never stall PS/2 keyboard/mouse delivery.
+ * IDE (0x34..0x44) and PS/2 (0x48..0x54) occupy disjoint AXI-Lite registers
+ * in z86_control.sv. */
+static void *ide_worker_main(void *arg)
+{
+	struct ide_worker_ctx *ctx = arg;
+	uint64_t last_activity_ms = monotonic_milliseconds();
+	bool flushed_since_idle = true;
+	sigset_t mask;
+
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGINT);
+	sigaddset(&mask, SIGTERM);
+	sigaddset(&mask, SIGHUP);
+	pthread_sigmask(SIG_BLOCK, &mask, NULL);
+
+	while (!atomic_load_explicit(&ctx->stop, memory_order_relaxed) &&
+	       !stopping) {
+		uint32_t media_requests = reg_read(ctx->regs, REG_MGMT_STATUS);
+		uint8_t ide_request = media_requests & 7;
+		uint8_t ide1_request = (media_requests >> 3) & 7;
+
+		if (ide_request || ide1_request) {
+			if (z86_ide_service(ctx->ide, &ctx->mgmt_bus,
+					    ide_request, ide1_request)) {
+				atomic_store(&ctx->err_no,
+					     errno ? errno : EIO);
+				break;
+			}
+			last_activity_ms = monotonic_milliseconds();
+			flushed_since_idle = false;
+		} else {
+			if (!flushed_since_idle &&
+			    monotonic_milliseconds() - last_activity_ms >=
+			    IDE_IDLE_FLUSH_MS) {
+				if (z86_ide_flush(ctx->ide)) {
+					atomic_store(&ctx->err_no,
+						     errno ? errno : EIO);
+					break;
+				}
+				flushed_since_idle = true;
+			}
+			usleep(50);
+		}
+	}
+	return NULL;
+}
+
 static int acquire_lock(void)
 {
 	int fd = open(Z86_LOCK_PATH, O_CREAT | O_RDWR, 0600);
@@ -400,6 +461,9 @@ int main(int argc, char **argv)
 	struct uio_mgmt mgmt;
 	struct z86_mgmt_bus mgmt_bus;
 	struct z86_ps2_bus ps2_bus;
+	pthread_t ide_thread;
+	bool ide_thread_started = false;
+	struct ide_worker_ctx ide_ctx;
 
 	if (!rom_dir || !*rom_dir)
 		rom_dir = Z86_DEFAULT_ROM_DIR;
@@ -823,13 +887,36 @@ int main(int argc, char **argv)
 		result = 0;
 		goto out;
 	}
+	if (ide) {
+		int rc;
+
+		memset(&ide_ctx, 0, sizeof(ide_ctx));
+		ide_ctx.ide = ide;
+		ide_ctx.mgmt_bus = mgmt_bus;
+		ide_ctx.regs = regs;
+		atomic_init(&ide_ctx.stop, false);
+		atomic_init(&ide_ctx.err_no, 0);
+		rc = pthread_create(&ide_thread, NULL, ide_worker_main,
+				    &ide_ctx);
+		if (rc != 0) {
+			errno = rc;
+			perror("start IDE worker thread");
+			goto out;
+		}
+		ide_thread_started = true;
+	}
 
 	while (!stopping) {
-		uint32_t media_requests = reg_read(regs, REG_MGMT_STATUS);
-		uint8_t ide_request = media_requests & 7;
-		uint8_t ide1_request = (media_requests >> 3) & 7;
 		uint64_t now_ms;
 
+		if (ide_thread_started) {
+			int ide_err = atomic_load(&ide_ctx.err_no);
+			if (ide_err) {
+				errno = ide_err;
+				perror("IDE0 service");
+				goto out;
+			}
+		}
 		if (drm_pid > 0) {
 			int st = 0;
 			pid_t w = waitpid(drm_pid, &st, WNOHANG);
@@ -845,12 +932,6 @@ int main(int argc, char **argv)
 					printf("z86-drm exited; stopping z86\n");
 				break;
 			}
-		}
-		if (ide && (ide_request || ide1_request) &&
-		    z86_ide_service(ide, &mgmt_bus, ide_request,
-				 ide1_request)) {
-			perror("IDE0 service");
-			goto out;
 		}
 		if (z86_input_service(input, &ps2_bus)) {
 			perror("PS/2 input service");
@@ -868,8 +949,12 @@ int main(int argc, char **argv)
 			status = next_status;
 			next_status_ms = now_ms + 1000;
 		}
-		if (!ide || (!ide_request && !ide1_request))
-			usleep(50);
+		usleep(50);
+	}
+	if (ide_thread_started) {
+		atomic_store(&ide_ctx.stop, true);
+		pthread_join(ide_thread, NULL);
+		ide_thread_started = false;
 	}
 	if (stop_and_drain(regs))
 		goto out;
@@ -882,6 +967,11 @@ int main(int argc, char **argv)
 	result = 0;
 
 out:
+	if (ide_thread_started) {
+		atomic_store(&ide_ctx.stop, true);
+		pthread_join(ide_thread, NULL);
+		ide_thread_started = false;
+	}
 	if (running) {
 		if (stop_and_drain(regs))
 			result = 1;

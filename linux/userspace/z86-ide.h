@@ -19,6 +19,7 @@ void z86_ide_close(struct z86_ide *ide);
 int z86_ide_start(struct z86_ide *ide, const struct z86_mgmt_bus *bus);
 int z86_ide_service(struct z86_ide *ide, const struct z86_mgmt_bus *bus,
 		     uint8_t ide0_request, uint8_t ide1_request);
+int z86_ide_flush(struct z86_ide *ide);
 uint64_t z86_ide_read_sectors(const struct z86_ide *ide);
 uint64_t z86_ide_written_sectors(const struct z86_ide *ide);
 bool z86_ide_readonly(const struct z86_ide *ide);

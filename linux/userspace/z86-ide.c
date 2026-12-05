@@ -872,15 +872,23 @@ static int finish_write(struct z86_ide *ide,
 			lba, ide->regs.sector_count);
 	if (ide->regs.sector_count)
 		return prepare_write(ide, bus, true);
-	if (!ide->cow_readonly) {
-		if (fdatasync(ide->fd))
-			return -1;
-		ide->dirty = false;
-	}
+	/* Defer fdatasync() to ATA FLUSH CACHE (0xE7), periodic idle flush in
+	 * z86-run's IDE worker thread, and z86_ide_close() so every sector
+	 * write does not stall 10-80 ms on SD card writeback. */
 	ide->regs.error = 0;
 	ide->regs.status = ATA_RDY | ATA_IRQ;
 	ide->phase = PHASE_IDLE;
 	return send_regs(ide, bus);
+}
+
+int z86_ide_flush(struct z86_ide *ide)
+{
+	if (!ide || ide->cow_readonly || !ide->dirty)
+		return 0;
+	if (fdatasync(ide->fd))
+		return -1;
+	ide->dirty = false;
+	return 0;
 }
 
 static int reset_drive(struct z86_ide *ide,

@@ -4,7 +4,7 @@ endif
 CFLAGS ?= -O2 -Wall -Wextra -Werror
 INCDIR ?= ../include
 CPPFLAGS += -I$(INCDIR)
-LDLIBS_RUN := -lm
+LDLIBS_RUN := -lm -pthread
 HOSTCC ?= cc
 
 .PHONY: all test clean
