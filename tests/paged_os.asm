@@ -568,6 +568,10 @@ bits 16
 times 0xfc00 - ($ - $$) db 0
 boot_copy:
     cli
+    ; Clear IA-32 reset CR0.CD|NW so L1/L2 caches are enabled at boot (v35 B6)
+    mov eax, cr0
+    and eax, 0x9fffffff
+    mov cr0, eax
     xor ax, ax
     mov es, ax
     mov ss, ax

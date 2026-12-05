@@ -7,12 +7,12 @@
 extern void z86_cosim_on_init_segs(void);
 int is_vpc = 0;
 
-/* P6 family/model/stepping 0619h, writable EFLAGS.ID, and 9-bit CR4 [8:0]. */
+/* P6 family/model/stepping 0619h, writable EFLAGS.ID, and non-PAE CR4 [8:0] & ~0x20. */
 void z86_cosim_on_init(void) {
     is486 = 1;
     is586 = 1;
     CPUID = 0x0619;
-    cpu_CR4_mask = 0x000001ffu;
+    cpu_CR4_mask = 0x000001dfu;
 }
 
 void z86_cosim_on_reset(void) {
@@ -113,7 +113,7 @@ void __wrap_cpu_CPUID(void) {
         ECX = 0x6c65746eu;
     } else if (leaf == 1) {
         EAX = 0x00000619u;
-        EDX = 0x0000fbffu;
+        EDX = 0x0000f9bfu | (uint32_t)((msr_apic_base & 0x800u) >> 2);
     } else {
         EAX = 0x03020101u;
 #ifdef Z86_PROFILE_LITE
