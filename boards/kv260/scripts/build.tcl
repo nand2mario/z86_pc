@@ -315,10 +315,12 @@ if {[get_property PROGRESS [get_runs synth_1]] ne "100%"} {
 
 file mkdir [file join $board_dir build]
 open_run synth_1
+report_utilization -file [file join $board_dir build utilization_synth_summary.rpt]
 report_utilization -hierarchical -file [file join $board_dir build utilization_synth.rpt]
+report_control_sets -file [file join $board_dir build control_sets_synth.rpt]
 report_timing_summary -file [file join $board_dir build timing_synth.rpt]
 report_timing -delay_type max -max_paths 50 -file [file join $board_dir build paths_synth.rpt]
-report_high_fanout_nets -max_nets 20 -file [file join $board_dir build fanout_synth.rpt]
+report_high_fanout_nets -timing -load_types -max_nets 50 -file [file join $board_dir build fanout_synth.rpt]
 z86_check_rom_images [file join $build_dir z86_pc.runs]
 if {$stop_after_synth} {
     exit
@@ -331,11 +333,57 @@ if {[get_property PROGRESS [get_runs impl_1]] ne "100%"} {
     error "implementation failed"
 }
 open_run impl_1
+report_utilization -file [file join $board_dir build utilization_summary.rpt]
 report_utilization -hierarchical -file [file join $board_dir build utilization.rpt]
+report_control_sets -file [file join $board_dir build control_sets.rpt]
 report_timing_summary -delay_type min_max -report_unconstrained \
     -check_timing_verbose -file [file join $board_dir build timing_summary.rpt]
 report_drc -file [file join $board_dir build drc.rpt]
 report_timing -delay_type max -max_paths 50 -file [file join $board_dir build paths.rpt]
 report_route_status -file [file join $board_dir build route-status.rpt]
-report_high_fanout_nets -max_nets 20 -file [file join $board_dir build fanout.rpt]
+report_high_fanout_nets -timing -load_types -max_nets 100 -file [file join $board_dir build fanout.rpt]
+report_design_analysis -timing -logic_level_distribution -congestion -max_paths 50 \
+    -file [file join $board_dir build design_analysis.rpt]
+
+# Exhaustive per-subsystem failing-endpoint TNS histogram & worst unique-pin paths
+set fail_paths [get_timing_paths -delay_type max -max_paths 30000 -nworst 1 -slack_lesser_than 0.0]
+array set dst_cnt {}
+array set dst_tns {}
+array set dst_wns {}
+proc z86_bucket_of {pin_name} {
+    set p $pin_name
+    regsub {^z86_platform_i/core/inst/} $p {} p
+    regsub {^pc/z86_cpu/cpu/cpu/} $p {cpu/} p
+    regsub {^pc/z86_cpu/cpu/} $p {top/} p
+    set parts [split $p "/"]
+    if {[llength $parts] >= 3} { return "[lindex $parts 0]/[lindex $parts 1]/[lindex $parts 2]" }
+    if {[llength $parts] >= 2} { return "[lindex $parts 0]/[lindex $parts 1]" }
+    return [lindex $parts 0]
+}
+foreach tp $fail_paths {
+    set slk [get_property SLACK $tp]
+    set eb  [z86_bucket_of [get_property ENDPOINT_PIN $tp]]
+    if {![info exists dst_cnt($eb)]} { set dst_cnt($eb) 0; set dst_tns($eb) 0.0; set dst_wns($eb) 999.0 }
+    incr dst_cnt($eb)
+    set dst_tns($eb) [expr {$dst_tns($eb) + $slk}]
+    if {$slk < $dst_wns($eb)} { set dst_wns($eb) $slk }
+}
+set hfp [open [file join $board_dir build endpoint_histogram.txt] w]
+puts $hfp "Total failing endpoints sampled: [llength $fail_paths]\n"
+puts $hfp [format "%-48s %8s %12s %10s" "Destination" "Count" "TNS(ns)" "WNS(ns)"]
+set hrows {}
+foreach k [array names dst_tns] { lappend hrows [list $dst_tns($k) $dst_wns($k) $dst_cnt($k) $k] }
+foreach r [lsort -real -increasing -index 0 $hrows] {
+    puts $hfp [format "%-48s %8d %12.3f %10.3f" [lindex $r 3] [lindex $r 2] [lindex $r 0] [lindex $r 1]]
+}
+close $hfp
+
+set pmod_file [file join $board_dir build paths_by_module.rpt]
+file delete -force $pmod_file
+foreach sub {ifu/instruction_fetch ifu/instruction_ild decoder/instruction_window decoder/full_decoder decoder/output_queue ms/unit allocator rename_maps reservation_station/buffer reservation_station/issue reorder_buffer/result_buffer reorder_buffer/macro_table reorder_buffer/retirement_data ieu/fp_pipe_unit agu/segment_unit agu/address_generation mob/store_queue mob/load_buffer mob/memory_access dcu icache/storage backside.bbl bus} {
+    set seqs [get_cells -quiet -hierarchical -filter "IS_SEQUENTIAL && NAME =~ *z86_cpu/*/${sub}/*"]
+    if {[llength $seqs] > 0} {
+        report_timing -to $seqs -delay_type max -max_paths 2 -nworst 1 -unique_pins -append -file $pmod_file
+    }
+}
 write_checkpoint -force [file join $board_dir build routed.dcp]

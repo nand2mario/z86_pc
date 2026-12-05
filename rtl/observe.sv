@@ -29,10 +29,36 @@ module z86_pc_observe (
     input logic [31:0] ifu_mark_pc, ifu_mark_input_pc,
     input logic [5:0] ifu_mark_input_count, ifu_marked_bytes,
     input logic ifu_mark_input_valid, ifu_mark_result_valid,
-    input z86_pkg::instruction_byte_mark_t [15:0] ifu_line0_marks, ifu_line1_marks,
+    input z86_fetch_pkg::instruction_byte_mark_t [15:0] ifu_line0_marks, ifu_line1_marks,
     input logic [5:0] rob_used,
     input logic [2:0] decode_context_used,
-    input logic [31:0] ifu_outstanding
+    input logic [31:0] ifu_outstanding,
+    input logic        dbg_fault_event = 1'b0,
+    input logic        dbg_event_running = 1'b0,
+    input logic        dbg_micro_clear = 1'b0,
+    input logic        dbg_micro_redirect = 1'b0,
+    input logic [7:0]  dbg_req_vec = 8'd0,
+    input logic [15:0] dbg_fault_uip = 16'd0,
+    input logic [4:0]  dbg_fault_kind = 5'd0,
+    input logic [4:0]  dbg_fault_op = 5'd0,
+    input logic [15:0] dbg_fault_err = 16'd0,
+    input logic [31:0] dbg_fault_cr2 = 32'd0,
+    input logic        dbg_tentative_vm = 1'b0,
+    input logic [31:0] dbg_live_reg37 = 32'd0,
+    input logic [1:0]  dbg_active_cpl = 2'd0,
+    input logic        dbg_seg_killed = 1'b0,
+    input logic        dbg_seg_clear = 1'b0,
+    input logic        dbg_seg_owner_v = 1'b0,
+    input logic [1:0]  dbg_seg_phase = 2'd0,
+    input logic [15:0] dbg_seg_owner_m = 16'd0,
+    input logic [15:0] dbg_seg_act_tag = 16'd0,
+    input logic [15:0] dbg_seg_sq_cut = 16'd0,
+    input logic        dbg_seg_sq_v = 1'b0,
+    input logic        dbg_seg_req_flt = 1'b0,
+    input logic        dbg_seg_pub = 1'b0,
+    input logic        dbg_seg_cpl_we = 1'b0,
+    input logic [1:0]  dbg_seg_cpl_v = 2'd0,
+    input logic [15:0] dbg_seg_ss_sel = 16'd0
 );
     integer trace_fd = 0;
     string trace_path, console_path;
@@ -65,10 +91,12 @@ module z86_pc_observe (
     bit read_pending = 0;
     logic [31:0] read_address, read_cycle;
     logic [70:0] held_request;
-    bit pipeline_debug;
+    bit pipeline_debug, trace_faults;
+    logic [1:0] prev_active_cpl = 2'd0;
     longint unsigned trace_start_cycle;
     int unsigned idle_clocks;
     initial pipeline_debug = $test$plusargs("pc_pipeline");
+    initial trace_faults   = $test$plusargs("z86_trace_faults");
     initial begin
         trace_start_cycle = 0;
         void'($value$plusargs("pc_trace_start=%d", trace_start_cycle));
@@ -255,6 +283,26 @@ module z86_pc_observe (
                 cycles, ifu_mark_pc, ifu_mark_input_valid, ifu_mark_input_pc,
                 ifu_mark_input_count, ifu_mark_result_valid, ifu_marked_bytes,
                 ifu_line0_marks, ifu_line1_marks);
+        if (reset_n && trace_faults && (dbg_fault_event || dbg_micro_clear || dbg_micro_redirect)) begin
+            if (dbg_fault_event)
+                $display("Z86_FAULT cyc=%0d cs:eip=%04x:%08x vec=%0d run=%0d uip=%04x kind=%0d op=%0d err=%04x cr2=%08x fl=%08x tvm=%0d cpl=%0d r37=%08x",
+                         cycles, segments[1], dbg_EIP, dbg_req_vec, dbg_event_running, dbg_fault_uip,
+                         dbg_fault_kind, dbg_fault_op, dbg_fault_err, dbg_fault_cr2, eflags,
+                         dbg_tentative_vm, dbg_active_cpl, dbg_live_reg37);
+            if (dbg_micro_redirect || dbg_micro_clear)
+                $display("Z86_MICRO cyc=%0d cs:eip=%04x:%08x redir=%0d mclr=%0d run=%0d fl=%08x tvm=%0d cpl=%0d r37=%08x ss=%04x",
+                         cycles, segments[1], dbg_EIP, dbg_micro_redirect, dbg_micro_clear,
+                         dbg_event_running, eflags, dbg_tentative_vm, dbg_active_cpl, dbg_live_reg37, dbg_seg_ss_sel);
+        end
+        if (reset_n && trace_faults && dbg_event_running &&
+            (dbg_seg_killed || dbg_active_cpl != prev_active_cpl || dbg_seg_pub || dbg_seg_cpl_we)) begin
+            $display("Z86_SEG cyc=%0d cpl=%0d->%0d ss=%04x kill=%0d clr=%0d own=%0d ph=%0d ownm=%04x atag=%04x sq=%0d/%04x rflt=%0d pub=%0d cwe=%0d/%0d",
+                     cycles, prev_active_cpl, dbg_active_cpl, dbg_seg_ss_sel,
+                     dbg_seg_killed, dbg_seg_clear, dbg_seg_owner_v, dbg_seg_phase,
+                     dbg_seg_owner_m, dbg_seg_act_tag, dbg_seg_sq_v, dbg_seg_sq_cut,
+                     dbg_seg_req_flt, dbg_seg_pub, dbg_seg_cpl_we, dbg_seg_cpl_v);
+        end
+        prev_active_cpl <= dbg_active_cpl;
         if (reset_n && faulted) begin
             $display("PC_FAULT cpu_cycle=%0d cs=%04x eip=%08x vector=%0d",
                      cycles, segments[1], dbg_EIP, fault_vector);
@@ -314,7 +362,7 @@ bind z86 z86_pc_observe pc_observe (
     .grabbed_valid      (cpu.decoder.grabbed_valid),
     .ifu_pc             (cpu.ifu.fetch_state_view.pc),
     .ifu_held           (cpu.ifu.instruction_fetch.state_q.held),
-    .ifu_outstanding    (cpu.ifu.instruction_fetch.state_q.outstanding),
+    .ifu_outstanding    ({29'd0, cpu.ifu.instruction_fetch.state_q.outstanding}),
     .ifu_candidate_valid(cpu.ifu.instruction_fetch.candidate_valid),
     .ifu_line_valid     ({cpu.ifu.instruction_fetch.state_q.lines[1].valid,
                           cpu.ifu.instruction_fetch.state_q.lines[0].valid}),
@@ -336,5 +384,31 @@ bind z86 z86_pc_observe pc_observe (
     .decode_context_used(cpu.decoder.full_decoder.context_used),
     .rob_used           (cpu.rob_used),
     .serial_active      (cpu.serial_active),
+    .dbg_fault_event    (cpu.reorder_buffer.fault_event),
+    .dbg_event_running  (cpu.reorder_buffer.event_running),
+    .dbg_micro_clear    (cpu.micro_clear),
+    .dbg_micro_redirect (cpu.micro_redirect_valid),
+    .dbg_req_vec        (cpu.reorder_buffer.requested_vector),
+    .dbg_fault_uip      (cpu.reorder_buffer.rob_commit_entry0.u.uip),
+    .dbg_fault_kind     (cpu.reorder_buffer.rob_commit_entry0.u.kind),
+    .dbg_fault_op       (cpu.reorder_buffer.rob_commit_entry0.u.op),
+    .dbg_fault_err      (cpu.reorder_buffer.event_detection.active_fault_error),
+    .dbg_fault_cr2      (cpu.reorder_buffer.event_detection.active_fault_cr2),
+    .dbg_tentative_vm   (cpu.tentative_vm),
+    .dbg_live_reg37     (cpu.live_reg37),
+    .dbg_active_cpl     (cpu.active_cpl),
+    .dbg_seg_killed     (cpu.agu.segment_unit.killed),
+    .dbg_seg_clear      (cpu.agu.segment_unit.clear),
+    .dbg_seg_owner_v    (cpu.agu.segment_unit.owner_valid),
+    .dbg_seg_phase      (cpu.agu.segment_unit.phase),
+    .dbg_seg_owner_m    (cpu.agu.segment_unit.owner_macro),
+    .dbg_seg_act_tag    (cpu.agu.segment_unit.active_tag_q),
+    .dbg_seg_sq_cut     (cpu.agu.segment_unit.squash_cutoff),
+    .dbg_seg_sq_v       (cpu.agu.segment_unit.squash_valid),
+    .dbg_seg_req_flt    (cpu.agu.segment_unit.request_fault),
+    .dbg_seg_pub        (cpu.agu.segment_unit.file_publish),
+    .dbg_seg_cpl_we     (cpu.agu.segment_unit.cpl_write_valid),
+    .dbg_seg_cpl_v      (cpu.agu.segment_unit.cpl_write_value),
+    .dbg_seg_ss_sel     (cpu.agu.segment_unit.active_lseg[10].selector),
     .*
 );

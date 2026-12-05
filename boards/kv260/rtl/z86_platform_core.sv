@@ -175,7 +175,20 @@ wire [15:0] cpu_dbg_ms_uip;
 wire        cpu_dbg_fetch_valid;
 wire [31:0] cpu_dbg_fetch_pc;
 
-assign core_reset = !aresetn || !run;
+// Stage quasi-static AXI-Lite control inputs (`run`, `memory_base`) locally on aclk
+// so cross-die ctrl_regs routing never hits `cpu_reset_n`, `bbl`, `scanout`, or `hw_debug`.
+reg        run_q;
+reg [39:0] memory_base_q;
+always @(posedge aclk) begin
+    if (!aresetn) begin
+        run_q         <= 1'b0;
+        memory_base_q <= 40'd0;
+    end else begin
+        run_q         <= run;
+        memory_base_q <= memory_base;
+    end
+end
+assign core_reset = !aresetn || !run_q;
 assign bus_status = {5'd0, z86_bus_debug, scanout_memory_idle, 1'b1, cpu_memory_idle};
 assign fdd_request    = dbg_frozen ? 2'd0 : pc_fdd_request;
 assign ide0_request   = dbg_frozen ? 3'd0 : pc_ide0_request;
@@ -250,7 +263,7 @@ wire pc_packed_enable = !pc_fb_flags[2] && |pc_fb_flags[1:0] &&
 // The packed ET4000 aperture owns the final 8 MiB of the CMA allocation.
 // Expressing it relative to memory_size keeps this Vivado block-design
 // reference module in Verilog syntax while matching z86_memory_map.h.
-wire [39:0] pc_packed_base = memory_base + {8'd0, memory_size} -
+wire [39:0] pc_packed_base = memory_base_q + {8'd0, memory_size} -
     40'h0000800000 +
     {18'd0, pc_fb_start_addr, 2'b00};
 wire [11:0] pc_packed_width_full = pc_fb_flags[1:0] == 2'd3 ? 12'd640 :
@@ -607,8 +620,8 @@ z86_dp_audio dp_audio (
 z86_shared_scanout scanout (
     .aclk(aclk), .aresetn(aresetn), .video_clk(video_clk),
     .memory_idle(scanout_memory_idle),
-    .enable(run && video_run && !video_freeze && !dbg_frozen && memory_base != 0),
-    .memory_base(memory_base), .memory_size(memory_size),
+    .enable(run_q && video_run && !video_freeze && !dbg_frozen && memory_base_q != 0),
+    .memory_base(memory_base_q), .memory_size(memory_size),
     .vga_ce(pc_video_ce && clk_cpu_ce), .vga_de(pc_video_de),
     .vga_r(pc_video_r), .vga_g(pc_video_g), .vga_b(pc_video_b),
     .vga_width(pc_scanline_width), .vga_height(pc_scanline_height),
@@ -666,9 +679,16 @@ localparam integer L2_SIZE_KIB = 256;
 `else
 localparam integer L2_SIZE_KIB = 512;
 `endif
-assign l2_status = (L2_SIZE_KIB << 16) | {29'd0, 1'b1, 1'b1, z86_cache_ready};
+// Non-pipelined diagnostic status: register `z86_cache_ready` on `clk_cpu` to
+// sever `l2_cache` tag-BRAM `b_retry` from crossing `BUFGCE` skew into `aclk` control regs.
+reg z86_cache_ready_q;
+always @(posedge clk_cpu) begin : reg_l2_cache_ready
+    if (!aresetn) z86_cache_ready_q <= 1'b0;
+    else          z86_cache_ready_q <= z86_cache_ready;
+end
+assign l2_status = (L2_SIZE_KIB << 16) | {29'd0, 1'b1, 1'b1, z86_cache_ready_q};
 assign z86_memory_reset_n = aresetn;
-assign z86_memory_base = memory_base;
+assign z86_memory_base = memory_base_q;
 assign z86_cache_invalidate = core_reset;
 assign cpu_memory_idle = z86_memory_idle;
 assign l2_hits = z86_l2_hits;
@@ -716,7 +736,7 @@ z86_hw_debug #(
 ) hw_debug (
     .aclk(aclk),
     .aresetn(aresetn),
-    .run(run),
+    .run(run_q),
     .mgmt_busy(mgmt_busy),
     .reg_wr(dbg_reg_wr),
     .reg_waddr(dbg_reg_waddr),
