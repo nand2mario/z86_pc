@@ -74,6 +74,24 @@ int main(void)
 	assert(z86_dbg_walk_pt32(ram, ram_sz, cr3, true, 0x00004000U, &r) == 0);
 	assert(!r.present);
 
+	/* FPGA manager state guard checks (v35 B7) */
+	{
+		char tmpl[] = "/tmp/z86_dbg_fpga_XXXXXX";
+		int fd = mkstemp(tmpl);
+		assert(fd >= 0);
+		assert(write(fd, "operating\n", 10) == 10);
+		close(fd);
+		assert(z86_dbg_fpga_operating(tmpl));
+
+		FILE *f = fopen(tmpl, "w");
+		assert(f != NULL);
+		fputs("unknown\n", f);
+		fclose(f);
+		assert(!z86_dbg_fpga_operating(tmpl));
+		unlink(tmpl);
+		assert(!z86_dbg_fpga_operating(tmpl));
+	}
+
 	free(ram);
 	printf("PASS test_z86_dbg\n");
 	return 0;

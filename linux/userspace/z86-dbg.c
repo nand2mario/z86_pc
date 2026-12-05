@@ -317,6 +317,37 @@ int z86_dbg_walk_pt32(const uint8_t *ram, size_t ram_size,
 	return 0;
 }
 
+static int read_fpga_state(const char *path, char *buf, size_t len)
+{
+	FILE *f;
+	size_t n;
+
+	if (!path || !buf || len == 0)
+		return -1;
+	f = fopen(path, "r");
+	if (!f)
+		return -1;
+	if (!fgets(buf, (int)len, f)) {
+		fclose(f);
+		return -1;
+	}
+	fclose(f);
+	n = strlen(buf);
+	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
+			 buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+		buf[--n] = '\0';
+	return 0;
+}
+
+static bool z86_dbg_fpga_operating(const char *state_path)
+{
+	char state[64];
+
+	if (read_fpga_state(state_path, state, sizeof(state)) != 0)
+		return false;
+	return strcmp(state, "operating") == 0;
+}
+
 #ifndef Z86_DBG_NO_MAIN
 
 static const char *halt_reason_name(unsigned reason)
@@ -397,8 +428,10 @@ static int read_uio_map_size(int idx, unsigned map, size_t *size_out)
 static int dbg_open(struct dbg_ctx *ctx, const char *uio_override,
 		    uint64_t phys_override, bool need_ram)
 {
+	static const char *const fpga_state_path = "/sys/class/fpga_manager/fpga0/state";
 	long page_size = sysconf(_SC_PAGESIZE);
 	char uio_path[64] = {0};
+	char fpga_state[64] = {0};
 	uint32_t magic, abi, status;
 
 	memset(ctx, 0, sizeof(*ctx));
@@ -435,10 +468,29 @@ static int dbg_open(struct dbg_ctx *ctx, const char *uio_override,
 	}
 
 	if (!ctx->is_uio) {
-		uint64_t base = phys_override ? phys_override : DEFAULT_REGS_PHYS;
+		uint64_t base;
+
+		if (uio_override) {
+			fprintf(stderr, "failed to open UIO device %s (refusing unsafe /dev/mem fallback)\n",
+				uio_override);
+			return -1;
+		}
+		if (read_fpga_state(fpga_state_path, fpga_state, sizeof(fpga_state)) == 0 &&
+		    !z86_dbg_fpga_operating(fpga_state_path)) {
+			fprintf(stderr,
+				"PL bitstream is not loaded (%s = '%s'); refusing /dev/mem access to avoid PS AXI bus hang (start z86-run first)\n",
+				fpga_state_path, fpga_state);
+			return -1;
+		}
+		if (phys_override == 0) {
+			fprintf(stderr,
+				"no active z86 UIO device found (/dev/uio*); start z86-run first or pass --phys <addr> explicitly\n");
+			return -1;
+		}
+		base = phys_override;
 		ctx->fd = open("/dev/mem", O_RDWR | O_SYNC);
 		if (ctx->fd < 0) {
-			perror("open /dev/uio or /dev/mem");
+			perror("open /dev/mem");
 			return -1;
 		}
 		ctx->regs_map_size = (size_t)page_size;
